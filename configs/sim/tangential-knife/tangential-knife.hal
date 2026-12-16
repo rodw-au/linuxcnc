@@ -1,0 +1,44 @@
+# Realtime thread and components for tangential knife heading smoothing and Z external offset lift
+#loadrt threads name1=servo-thread period1=1000000
+loadrt limit3 count=1
+loadrt tanknife count=1
+
+addf tanknife.0 servo-thread
+addf limit3.0 servo-thread
+
+# Rotary rate limits (deg/s and deg/s^2)
+setp limit3.0.maxv 540.0
+setp limit3.0.maxa 2500.0
+
+# Tangential knife parameters (0.1 mm/count external offset scale)
+setp tanknife.0.max-error-deg      2.0
+setp tanknife.0.lift-angle-deg     60.0
+setp tanknife.0.material-thickness 3.0
+setp tanknife.0.lift-height        2.0
+setp tanknife.0.ref-plane          0     # 0 = Material Top, 1 = Spoil Board, do we need 3 for probe sensor?
+setp tanknife.0.eoffset-scale      0.1
+
+# Directional wrap limits (+/- 360 deg total window)
+setp tanknife.0.max-cw-deg  360.0
+setp tanknife.0.max-ccw-deg -360.0
+
+# Homing gate, enable, active motion, and feed-hold wiring
+net knife-homed       motion.is-all-homed    => tanknife.0.homed
+net knife-enable      motion.motion-enabled    => tanknife.0.enable
+net knife-active      motion.motion-type       => tanknife.0.motion-active
+net knife-heading-in  motion.interp.heading    
+net knife-heading-in => tanknife.0.heading-deg
+net knife-hold        tanknife.0.hold          => motion.feed-inhibit
+net knife-z-eoff-fb axis.z.eoffset => tanknife.0.z-eoffset-mm
+
+# Unwrapped heading -> rate-limited rotary command -> feedback loopback
+# (If driving a simulated rotary joint C, route limit3.0.out to joint.N.motor-pos-cmd
+# and wire joint.N.motor-pos-fb to tanknife.0.rotary-fb-deg instead.)
+net knife-target-deg  tanknife.0.target-deg    => limit3.0.in
+net knife-rotary-cmd  limit3.0.out             => tanknife.0.rotary-fb-deg
+
+# Z external offset lift wiring
+setp axis.z.eoffset-scale 0.1
+net knife-homed      => axis.z.eoffset-enable
+net z-eoffset-counts tanknife.0.eoffset-counts => axis.z.eoffset-counts
+net z-pos-cmd-fb     axis.z.pos-cmd            => tanknife.0.z-pos-mm

@@ -1,0 +1,235 @@
+component tanknife "Shortest-path rotary heading generator, blade lift offset, and feed-hold guard";
+
+pin in  real heading_deg        = 0.0   "Target tangential heading in degrees";
+pin in  real rotary_fb_deg      = 0.0   "Actual rotary axis position feedback in degrees";
+pin in  real max_error_deg      = 2.0   "Max allowed heading error before asserting hold (deg)";
+pin in  real lift_angle_deg     = 60.0  "Angular step threshold (deg) to assert blade lift";
+pin in  real max_cw_deg         = 0.0   "Max positive CW wrap limit in deg (0 with max_ccw_deg=0 = unlimited)";
+pin in  real max_ccw_deg        = 0.0   "Max negative CCW wrap limit in deg (0 with max_cw_deg=0 = unlimited)";
+
+pin in  real material_thickness = 0.0   "Material thickness (mm)";
+pin in  real lift_height        = 2.0   "Desired blade clearance height above material top (mm)";
+pin in  real z_pos_mm           = 0.0   "Current commanded Z position (mm)";
+pin in  real z_eoffset_mm       = 0.0   "Actual Z external offset feedback from axis.z.eoffset (mm)";
+pin in  real eoffset_scale      = 0.1   "External offset scale in mm per count (default 0.1 mm/count)";
+pin in  real z_settle_tol_mm    = 0.05  "Tolerance (mm) for Z external offset reaching target/zero";
+
+pin in  sint ref_plane          = 0     "Z reference plane: 0 = material surface, 1 = spoilboard";
+pin in  sint motion_active      = 0     "Connect to motion.motion-type (non-zero when active)";
+pin in  bool homed              = FALSE "TRUE when rotary/machine homing is complete";
+pin in  bool enable             = FALSE "Enable tangential knife tracking and hold logic";
+
+pin out real target_deg         = 0.0   "Continuous unwrapped angle command for limit3.in";
+pin out real error_deg          = 0.0   "Tracking error (target_deg - rotary_fb_deg) in deg";
+pin out real lift_offset_mm     = 0.0   "Requested upward Z external offset in mm";
+pin out real eoffset_counts     = 0.0   "External offset counts for axis.z.eoffset-counts";
+pin out bool hold               = FALSE "TRUE to inhibit motion while lifting, rotating, lowering, or unhomed";
+pin out bool lift               = FALSE "TRUE during lift, rotation-while-lifted, and lower sequence";
+
+variable bool initialized       = false;
+variable double unwrap_deg      = 0.0;
+variable double prev_wrap_deg   = 0.0;
+variable double active_lift_mm  = 0.0;
+variable int state              = 0; /* 0=IDLE, 1=LIFTING, 2=ROTATING, 3=LOWERING */
+
+function _;
+license "GPL";
+;;
+
+#include <rtapi_math.h>
+
+enum {
+    STATE_IDLE     = 0,
+    STATE_LIFTING  = 1,
+    STATE_ROTATING = 2,
+    STATE_LOWERING = 3
+};
+
+static double wrap_180(double deg) {
+    double a = fmod(deg + 180.0, 360.0);
+    if (a < 0.0) {
+        a += 360.0;
+    }
+    return a - 180.0;
+}
+
+static double wrap_360(double deg) {
+    double a = fmod(deg, 360.0);
+    if (a < 0.0) {
+        a += 360.0;
+    }
+    return a;
+}
+
+static bool within_wrap_bounds(double angle, bool has_cw, double cw_max, bool has_ccw, double ccw_min) {
+    if (has_cw && angle > cw_max + 1e-6) {
+        return false;
+    }
+    if (has_ccw && angle < ccw_min - 1e-6) {
+        return false;
+    }
+    return true;
+}
+
+static double compute_lift_offset(int plane, double mat_thick, double clr_height, double z_curr) {
+    double target_z_above_plane = (plane == 1) ? (mat_thick + clr_height) : clr_height;
+    return fmax(0.0, target_z_above_plane - z_curr);
+}
+
+static double compute_eoffset_counts(double offset_mm, double scale) {
+    if (scale > 1e-9) {
+        return (double)llround(offset_mm / scale);
+    }
+    return 0.0;
+}
+
+FUNCTION(_) {
+    (void)period;
+
+    double w_cmd       = wrap_180((double)heading_deg);
+    double fb          = (double)rotary_fb_deg;
+    double tol         = fmax(0.0, fabs((double)max_error_deg));
+    double lift_thresh = fabs((double)lift_angle_deg);
+
+    /* CW is always positive (+), CCW is always negative (-) */
+    double cw_raw      = fabs((double)max_cw_deg);
+    double ccw_raw     = fabs((double)max_ccw_deg);
+    bool has_cw_limit  = (cw_raw > 1e-6);
+    bool has_ccw_limit = (ccw_raw > 1e-6);
+    bool wrap_limited  = (has_cw_limit || has_ccw_limit);
+    double cw_max      = cw_raw;
+    double ccw_min     = -ccw_raw;
+
+    double mat_thick   = fmax(0.0, (double)material_thickness);
+    double clr_height  = fmax(0.0, (double)lift_height);
+    double z_curr      = (double)z_pos_mm;
+    double z_eoff_fb   = (double)z_eoffset_mm;
+    double scale       = fabs((double)eoffset_scale);
+    double z_tol       = fmax(1e-4, fabs((double)z_settle_tol_mm));
+
+    bool is_homed      = (bool)homed;
+    bool is_enabled    = (bool)enable;
+    bool is_active     = (motion_active != 0);
+    int  plane         = (int)ref_plane;
+
+    if (!initialized) {
+        unwrap_deg = fb;
+        prev_wrap_deg = w_cmd;
+        active_lift_mm = 0.0;
+        state = STATE_IDLE;
+        initialized = true;
+    }
+
+    double step_deg = wrap_180(w_cmd - prev_wrap_deg);
+    prev_wrap_deg = w_cmd;
+
+    if (!is_homed) {
+        unwrap_deg = fb;
+        active_lift_mm = 0.0;
+        state = STATE_IDLE;
+        target_deg_set(unwrap_deg);
+        error_deg_set(0.0);
+        lift_offset_mm_set(0.0);
+        eoffset_counts_set(0.0);
+        lift_set(false);
+        hold_set(is_enabled ? true : false);
+        return;
+    }
+
+    double applied_step = step_deg;
+    bool forced_rewrap = false;
+
+    if (!wrap_limited) {
+        /* Both max_cw_deg and max_ccw_deg are 0: unlimited shortest-path accumulation */
+        unwrap_deg += step_deg;
+    } else {
+        double cand_short = unwrap_deg + step_deg;
+
+        if (within_wrap_bounds(cand_short, has_cw_limit, cw_max, has_ccw_limit, ccw_min)) {
+            unwrap_deg = cand_short;
+            applied_step = step_deg;
+        } else {
+            /* Try going the long way around if that keeps unwrap_deg inside [ccw_min, cw_max] */
+            double alt_step = (step_deg >= 0.0) ? (step_deg - 360.0) : (step_deg + 360.0);
+            double cand_alt = unwrap_deg + alt_step;
+
+            if (within_wrap_bounds(cand_alt, has_cw_limit, cw_max, has_ccw_limit, ccw_min)) {
+                unwrap_deg = cand_alt;
+                applied_step = alt_step;
+            } else {
+                /* Neither direction fits in bounds: force lift/hold and re-anchor inside bounds */
+                forced_rewrap = true;
+                double reanchored = w_cmd; /* in [-180, 180] */
+                if (!within_wrap_bounds(reanchored, has_cw_limit, cw_max, has_ccw_limit, ccw_min)) {
+                    double pos360 = wrap_360(w_cmd); /* in [0, 360) */
+                    if (within_wrap_bounds(pos360, has_cw_limit, cw_max, has_ccw_limit, ccw_min)) {
+                        reanchored = pos360;
+                    } else if (within_wrap_bounds(pos360 - 360.0, has_cw_limit, cw_max, has_ccw_limit, ccw_min)) {
+                        reanchored = pos360 - 360.0;
+                    }
+                }
+                applied_step = reanchored - unwrap_deg;
+                unwrap_deg = reanchored;
+            }
+        }
+    }
+
+    target_deg_set(unwrap_deg);
+
+    double err = unwrap_deg - fb;
+    double abs_err = fabs(err);
+    error_deg_set(err);
+
+    bool step_exceeded = (lift_thresh > 0.0 && fabs(applied_step) >= lift_thresh);
+    bool need_lift_trigger = forced_rewrap || step_exceeded || (lift_thresh > 0.0 && abs_err >= lift_thresh);
+
+    if (state == STATE_IDLE) {
+        if (need_lift_trigger) {
+            active_lift_mm = compute_lift_offset(plane, mat_thick, clr_height, z_curr);
+            state = (active_lift_mm > z_tol) ? STATE_LIFTING : STATE_ROTATING;
+        }
+    } else if (state == STATE_LIFTING) {
+        if (fabs(z_eoff_fb - active_lift_mm) <= z_tol) {
+            state = STATE_ROTATING;
+        }
+    } else if (state == STATE_ROTATING) {
+        if (need_lift_trigger) {
+            double new_lift = compute_lift_offset(plane, mat_thick, clr_height, z_curr);
+            if (new_lift > active_lift_mm) {
+                active_lift_mm = new_lift;
+            }
+        }
+        if (abs_err <= tol) {
+            state = (fabs(z_eoff_fb) > z_tol) ? STATE_LOWERING : STATE_IDLE;
+            if (state == STATE_IDLE) {
+                active_lift_mm = 0.0;
+            }
+        }
+    } else if (state == STATE_LOWERING) {
+        if (need_lift_trigger) {
+            active_lift_mm = compute_lift_offset(plane, mat_thick, clr_height, z_curr);
+            state = (active_lift_mm > z_tol) ? STATE_LIFTING : STATE_ROTATING;
+        } else if (fabs(z_eoff_fb) <= z_tol) {
+            active_lift_mm = 0.0;
+            state = STATE_IDLE;
+        }
+    }
+
+    bool lifting_or_rotating = (state == STATE_LIFTING || state == STATE_ROTATING);
+    bool lowering = (state == STATE_LOWERING);
+
+    double out_lift_mm = lifting_or_rotating ? active_lift_mm : 0.0;
+    lift_set(lifting_or_rotating || lowering);
+    lift_offset_mm_set(out_lift_mm);
+    eoffset_counts_set(compute_eoffset_counts(out_lift_mm, scale));
+
+    if (!is_enabled) {
+        hold_set(false);
+        return;
+    }
+
+    bool rotary_holding = is_active ? (abs_err > tol) : false;
+    bool z_moving_hold = is_active ? (lifting_or_rotating || lowering) : false;
+
+    hold_set(rotary_holding || z_moving_hold);
+}

@@ -1,0 +1,19 @@
+# Readouts (verify exact pyvcp pin types with 'halcmd show pin pyvcp.*')
+net knife-target-deg  => pyvcp.target-deg
+net knife-rotary-cmd  => pyvcp.rotary-fb
+net knife-error-deg   tanknife.0.error-deg      => pyvcp.error-deg
+net knife-lift-mm     tanknife.0.lift-offset-mm => pyvcp.lift-offset
+#net z-eoffset-actual  axis.z.eoffset            => pyvcp.z-eoffset
+net knife-z-eoff-fb => pyvcp.z-eoffset
+
+# Status LEDs (BIT pins)
+net knife-homed       => pyvcp.led-homed
+net knife-lift        tanknife.0.lift           => pyvcp.led-lift
+net knife-hold        => pyvcp.led-hold
+
+# Spinbox overrides (FLOAT pins)
+net pyvcp-mat-thick   pyvcp.mat-thickness       => tanknife.0.material-thickness
+net pyvcp-lift-ht     pyvcp.lift-height         => tanknife.0.lift-height
+
+# Show the heading dial
+net knife-heading-in  => pyvcp.heading-meter

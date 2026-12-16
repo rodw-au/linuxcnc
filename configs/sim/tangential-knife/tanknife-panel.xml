@@ -1,0 +1,105 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<pyvcp>
+  <labelframe text="Tangential Knife">
+    <vbox>
+	<meter>
+	  <halpin>"heading-meter"</halpin>
+	  <text>"Heading (deg)"</text>
+	  <subtext>"deg"</subtext>
+	  <min_>-0</min_>
+	  <max_>360</max_>
+	</meter>
+
+      <!-- Status LEDs -->
+      <hbox>
+        <vbox>
+          <label text="Homed"/>
+          <led>
+            <halpin>"led-homed"</halpin>
+            <size>18</size>
+            <on_color>"green"</on_color>
+            <off_color>"red"</off_color>
+          </led>
+        </vbox>
+        <vbox>
+          <label text="Lift"/>
+          <led>
+            <halpin>"led-lift"</halpin>
+            <size>18</size>
+            <on_color>"orange"</on_color>
+            <off_color>"grey"</off_color>
+          </led>
+        </vbox>
+        <vbox>
+          <label text="Hold"/>
+          <led>
+            <halpin>"led-hold"</halpin>
+            <size>18</size>
+            <on_color>"red"</on_color>
+            <off_color>"grey"</off_color>
+          </led>
+        </vbox>
+      </hbox>
+
+      <!-- Live Numeric Readouts -->
+      <table flexible_rows="[1,2,3,4,5]" flexible_columns="[2]">
+        <tablerow/>
+          <label text="Target (deg):"/>
+          <number>
+            <halpin>"target-deg"</halpin>
+            <format>"+6.1f"</format>
+          </number>
+        <tablerow/>
+          <label text="Rotary FB (deg):"/>
+          <number>
+            <halpin>"rotary-fb"</halpin>
+            <format>"+6.1f"</format>
+          </number>
+        <tablerow/>
+          <label text="Error (deg):"/>
+          <number>
+            <halpin>"error-deg"</halpin>
+            <format>"+5.1f"</format>
+          </number>
+        <tablerow/>
+          <label text="Lift Offset (mm):"/>
+          <number>
+            <halpin>"lift-offset"</halpin>
+            <format>"+5.2f"</format>
+          </number>
+        <tablerow/>
+          <label text="Z Eoffset (mm):"/>
+          <number>
+            <halpin>"z-eoffset"</halpin>
+            <format>"+5.2f"</format>
+          </number>
+      </table>
+
+      <!-- Runtime Tuning Spinboxes -->
+      <label text="Material Thickness (mm)"/>
+      <spinbox>
+        <halpin>"mat-thickness"</halpin>
+        <min_>0.0</min_>
+        <max_>50.0</max_>
+        <initval>3.0</initval>
+        <resolution>0.1</resolution>
+        <format>"4.1f"</format>
+      </spinbox>
+
+      <label text="Lift Height (mm)"/>
+      <spinbox>
+        <halpin>"lift-height"</halpin>
+        <min_>0.0</min_>
+        <max_>50.0</max_>
+        <initval>2.0</initval>
+        <resolution>0.1</resolution>
+        <format>"4.1f"</format>
+      </spinbox>
+
+      <radiobutton>
+        <choices>["Material Ref (0)", "Spoilboard Ref (1)"]</choices>
+        <halpin>"ref-plane"</halpin>
+      </radiobutton>
+    </vbox>
+  </labelframe>
+</pyvcp>
