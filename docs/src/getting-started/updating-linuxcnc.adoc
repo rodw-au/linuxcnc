@@ -254,6 +254,18 @@ between an integer source and the float pin, or a
 link:../man/man9/conv_real_sint.9.html[conv_real_sint] component
 between a float output and an integer input.
 
+Each tool request now waits for its acknowledgement to be low before
+the request goes high. A changer must release *iocontrol.0.tool-prepared*
+when *tool-prepare* drops and *iocontrol.0.tool-changed* when *tool-change*
+drops. An input held high until the next request will block that request,
+and LinuxCNC reports which input after two seconds.
+For unused handshakes, connect the output to the matching input in HAL.
+
+*carousel.N.ready* now goes low when the component sees *enable* low
+after a completed move. Update any logic that relies on *ready* staying
+high while the carousel is disabled. Check *current-position* and the
+machine's locking feedback separately if needed.
+
 Python remaps: on a nonrandom toolchanger, *self.current_pocket* and
 *self.selected_pocket* used to give a tool's position in the tool
 table. They now give its pocket number (the P word of the tool table),
@@ -355,6 +367,18 @@ unsigned (uint) to signed (sint) because the actual value written is a signed
 quantity. Otherwise, any negative values would become very large numbers. Any
 configuration using it needs to update the HAL type.
 
+
+genhexkins: the joint axes *genhexkins.base-n._N_.x/y/z* and
+*genhexkins.platform-n._N_.x/y/z* now default to 0. They are used only
+with *genhexkins.screw-lead* set, and a strut with an axis left at 0 gets
+no length correction; genhexkins says so once. A configuration with a
+screw lead that relied on the old defaults can set them back:
+
+* *base-n*: struts 0 and 5 (0.707107, 0, 0.707107), strut 1
+  (0, -0.707107, 0.707107), struts 2 and 3 (-0.707107, 0, 0.707107),
+  strut 4 (0, 0.707107, 0.707107)
+* *platform-n*: struts 0 and 5 (-1, 0, 0), struts 1 and 2
+  (0.866025, 0.5, 0), struts 3 and 4 (0.866025, -0.5, 0)
 
 == Preview renderer now requires OpenGL 3.3 core
 

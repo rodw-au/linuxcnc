@@ -660,6 +660,7 @@ static void joint_jog_abort_all(bool immediate)
         joint->wheel_jjog_active = 0;
         if (immediate) {
           joint->free_tp.curr_vel = 0.0;
+          joint->free_tp.curr_acc = 0.0;
         }
     }
 }
@@ -934,8 +935,16 @@ static void check_for_faults(void)
 		    /* trip on limits */
 		    if (!GET_JOINT_ERROR_FLAG(joint)) {
 			/* report the error just this once */
-			reportError(_("joint %d on limit switch error"),
-			    joint_num);
+			int pos = GET_JOINT_PHL_FLAG(joint) && ! pos_limit_override;
+			int neg = GET_JOINT_NHL_FLAG(joint) && ! neg_limit_override;
+			/* GUIs look for "on limit switch error" */
+			if (pos && neg) {
+			    /* one input for both switches: no telling which */
+			    reportError(_("joint %d on limit switch error"), joint_num);
+			} else {
+			    reportError(_("joint %d on limit switch error (%s limit)"),
+				joint_num, pos ? _("positive") : _("negative"));
+			}
 		    }
 		    SET_JOINT_ERROR_FLAG(joint, 1);
 		    emcmotInternal->enabling = 0;
@@ -955,7 +964,11 @@ static void check_for_faults(void)
 	    if (GET_JOINT_FERROR_FLAG(joint)) {
 		if (!GET_JOINT_ERROR_FLAG(joint)) {
 		    /* report the error just this once */
-		    reportError(_("joint %d following error"), joint_num);
+		    /* the excess in %e: at low speed it is too small for %.5f */
+		    reportError(_("joint %d following error. Error %.5f exceeded limit of %.5f by %.5e at %.5f units/s."),
+			joint_num, fabs(joint->ferror), joint->ferror_limit,
+			fabs(joint->ferror) - joint->ferror_limit,
+			fabs(joint->vel_cmd));
 		}
 		SET_JOINT_ERROR_FLAG(joint, 1);
 		emcmotInternal->enabling = 0;
@@ -1567,7 +1580,12 @@ static void get_pos_cmds(long period)
 	        continue;
             }
             // extra joint is not managed herein after homing:
-            if (IS_EXTRA_JOINT(joint_num) && get_homed(joint_num)) continue;
+            if (IS_EXTRA_JOINT(joint_num) && get_homed(joint_num)) {
+                // else the end of homing stays on the pins
+                joint->acc_cmd = 0.0;
+                joint->jerk_cmd = 0.0;
+                continue;
+            }
 
 	    if(joint->acc_limit > emcmotStatus->acc)
 		joint->acc_limit = emcmotStatus->acc;
@@ -1612,10 +1630,7 @@ static void get_pos_cmds(long period)
             joint->jerk_cmd = joint->free_tp.curr_jerk;
             joint->pos_cmd = joint->free_tp.curr_pos;
             joint->vel_cmd = joint->free_tp.curr_vel;
-            //no acceleration output form simple_tp, but the pin will
-            //still show the acceleration from the interpolation.
-            //it's delayed, but that's ok during jogging or homing.
-            joint->acc_cmd = 0.0;
+            joint->acc_cmd = joint->free_tp.curr_acc;
             joint->coarse_pos = joint->free_tp.curr_pos;
             /* update joint status flag and overall status flag */
             if ( joint->free_tp.active ) {
